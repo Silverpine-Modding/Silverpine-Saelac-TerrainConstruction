@@ -31,6 +31,9 @@ internal static class Checks
     internal static void Run(string game)
     {
         Assembly assembly = typeof(SilverpineMods.TerrainConstruction.Plugin).Assembly;
+        string release = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../bin/Release/TerrainConstruction.dll"));
+        Check(File.ReadAllBytes(assembly.Location).AsSpan().SequenceEqual(File.ReadAllBytes(release)),
+            "test assembly matches the current release build byte for byte");
         Type Type(string name) => assembly.GetType("SilverpineMods.TerrainConstruction." + name)!;
         object? Call(string type, string method, params object[] args) =>
             Type(type).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, args);
@@ -111,13 +114,33 @@ internal static class Checks
             "changed native IL fails safely rather than silently applying an incomplete patch");
 
         using var module = ModuleDefinition.ReadModule(assembly.Location);
-        TypeDefinition Definition(string name) => module.Types.Single(t => t.Name == name);
+        TypeDefinition Definition(string name) => module.GetTypes().Single(t => t.Name == name);
         MethodReference[] Calls(string type, string method) => Definition(type).Methods.Single(m => m.Name == method)
             .Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
         Check(Calls("Plugin", "RegisterTerrainConstructions").Any(m => m.Name == "IsTerrainMenuPrefab"),
             "terrain registration uses the tested menu filter");
-        Check(!Calls("Plugin", "IsReplaceableTerrain").Any(m => m.Name is "IsTerrainMenuPrefab" or "IsNativeFloor"),
+        string Kind(string name) => Call("TerrainSurface", "Classify", name)!.ToString()!;
+        Check(bases.All(name => Kind("prefab_tile_" + name + "(Clone)") == "Ground"),
             "hiding native floors from the menu does not exclude existing floors from terrain replacement");
+        Check(new[] { "prefab_tile_map_forest", "prefab_tile_teleporter_world", "prefab_tile_grass_overgrowth",
+            "prefab_tile_grass_overgrowth_swamp", "prefab_tile_resin_overgrowth", "terrainconstruction_prefab_tile_grass" }
+            .All(n => !MenuIncludes(n) && Kind(n + " (42)") == "Other"),
+            "map markers, transitions, edge decorations and proxies are never ground or menu choices");
+        Check(new[] { "prefab_tile_terrainconstruction_overlay_water_bathhouse", "prefab_tile_terrainconstruction_interior_snowy_water_shallow",
+            "terrainconstruction_snowy_prefab_tile_water_shallow_swamp" }
+            .All(n => !MenuIncludes(n) && Kind(n.ToUpperInvariant() + "(Clone)") == "Overlay"),
+            "custom save prefabs are not rediscovered as native choices and classify correctly on cloned instances");
+        Check(Calls("TerrainTemplates", "CloneInactiveTerrain").Any(m => m.Name == "Instantiate" &&
+            m.Parameters.Any(p => p.ParameterType.Name == "Transform")) &&
+            !Calls("TerrainTemplates", "CloneInactiveTerrain").Any(m => m.Name == "Unregister"),
+            "template clones use inactive staging instead of registering at a dummy world coordinate");
+        Check(Calls("TerrainTemplates", ".ctor").Any(m => m.Name == "BeginBatch") &&
+            Calls("TerrainTemplates", "Commit").Any(m => m.DeclaringType.Name == "PrefabRegistrationBatch" && m.Name == "Commit") &&
+            Calls("Plugin", "RegisterTerrainConstructions").Count(m => m.Name == "Commit") == 1,
+            "templates and proxies are committed in a single Modding Tools batch");
+        Check(!Calls("TerrainReplacement", "Collect").Any(m => m.DeclaringType.Name == "Enumerable" || m.Name == "GetPrefabName") &&
+            !Calls("TerrainSurface", "Suffix").Any(m => m.Name is "Split" or "Substring" or "ToLowerInvariant"),
+            "preview does not allocate LINQ queries or split and lowercase prefab names");
         Check(!Definition("Plugin").Methods.Any(m => m.Name is "OnDestroy" or "OnDisable"), "plugin lifecycle does not tear down on bootstrap destruction");
         Check(Definition("TerrainOverlay").Interfaces.Select(i => i.InterfaceType.Name).ToHashSet()
             .IsSupersetOf(new[] { "ISerializableMonoBehavior", "IDeconstructedHandler" }), "overlay removal and serialization use native interfaces");
@@ -126,6 +149,10 @@ internal static class Checks
             !configure.Any(m => m is GenericInstanceMethod g && g.GenericArguments.Any(a => a.Name == "GrassTileHandler")), "overlay gains deconstruction without a grass-restoration handler");
         Check(Calls("TerrainOverlay", "OnDeconstructed").Any(m => m.Name == "RequestTileVisualRefresh") &&
             !Calls("TerrainOverlay", "OnDeconstructed").Any(m => m.Name.Contains("Instantiate") || m.Name.Contains("Destroy")), "overlay removal queues visual refresh without touching the base");
+        Check(Calls("FloorTerrainSelectionPatch", "Postfix").Any(m => m.Name == "RequestTileVisualRefresh") &&
+            new[] { "BlocksConstruction", "GetFloorReplacementCandidates" }.All(method =>
+                Calls("TerrainLayers", method).Any(m => m.Name == "FindFloorBase")),
+            "normal floor preview and completion agree on the base and queue neighboring edge refresh");
         Check(Calls("TerrainPlacement", "RefreshPlacedTileVisuals").Any(m => m.DeclaringType.Name == "ModTileVisuals" && m.Name == "Refresh") &&
             Calls("TerrainPlacement", "RefreshPlacedTileVisuals").Any(m => m.Name == "RequestTileVisualRefresh") &&
             Calls("TerrainPlacement", "RequestTileVisualRefresh").Any(m => m.DeclaringType.Name == "ModTileVisuals" && m.Name == "RequestRefresh"), "placement refreshes existing neighbors immediately and queues the post-Start pass through Modding Tools");

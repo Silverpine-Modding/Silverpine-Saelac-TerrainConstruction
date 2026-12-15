@@ -5,10 +5,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <GameDir>$(MSBuildProjectDirectory)\..\..\..</GameDir>
+    <!-- Exclude nested build outputs as well as sources: ResolveAssemblyReference
+         otherwise prefers a stale compatibility-host DLL over our HintPath. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);InteriorTemplates/**;RuntimeCompatibility/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="InteriorTemplates\**\*.cs" />
-    <Compile Remove="RuntimeCompatibility\**\*.cs" />
     <Reference Include="TerrainConstruction"><HintPath>..\bin\Release\TerrainConstruction.dll</HintPath></Reference>
     <Reference Include="BepInEx"><HintPath>$(GameDir)\BepInEx\core\BepInEx.dll</HintPath></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameDir)\Silverpine_Data\Managed\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>

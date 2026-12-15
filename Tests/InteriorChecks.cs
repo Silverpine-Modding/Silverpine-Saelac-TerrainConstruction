@@ -50,7 +50,9 @@ internal static class InteriorChecks
             Calls("Plugin", "TryRegisterSnowyTerrain").Any(m => m.Name == "TryRegisterInteriorTerrain"),
             "both normal and snowy menu registration offer missing interiors");
         check(Calls("Plugin", "TryRegisterInteriorTerrain").Any(m => m.Name == "CloneInactiveTerrain") &&
-            Calls("Plugin", "TryRegisterInteriorTerrain").Any(m => m.DeclaringType.Name == "SerializablePrefabs" && m.Name == "Register"),
+            Definition("Plugin").NestedTypes.Single(t => t.Name == "TerrainTemplates")
+                .Methods.Single(m => m.Name == "CloneInactiveTerrain").Body.Instructions.Any(i =>
+                    i.Operand is MethodReference m && m.DeclaringType.Name == "PrefabRegistrationBatch" && m.Name == "Add"),
             "interiors clone existing terrain and register persistent prefab templates");
         var configure = Calls("TerrainInteriors", "ConfigureTemplate");
         check(new[] { "set_sprite", "set_alphaCutoff", "set_isCustomRangeActive", "set_frontSortingLayerID", "set_frontSortingOrder",
@@ -74,9 +76,10 @@ internal static class InteriorChecks
                 m.Name == "Instantiate" && m.GenericArguments.Single().Name == "GameObject" && m.Parameters.Count == 3) == 1,
             "installed native floor restoration has exactly one supported instantiate call");
         var restore = Calls("InteriorFloorRestorePatch", "ActivateRestoredTerrain");
-        check(restore.Any(m => m is GenericInstanceMethod g && g.GenericArguments.Any(a => a.Name == "InteriorTerrain")) &&
+        check(new[] { "InteriorTerrain", "ForcedWinterTerrain" }.All(marker =>
+            restore.Any(m => m is GenericInstanceMethod g && g.GenericArguments.Any(a => a.Name == marker))) &&
             restore.Any(m => m.Name == "SetActive") && !restore.Any(m => m.Name is "Register" or "Instantiate") &&
             restore.Any(m => m.Name == "RequestTileVisualRefresh"),
-            "restored interiors activate and refresh without duplicate spawning or registration");
+            "restored interiors and outdoor winter bases activate and refresh without duplicate spawning or registration");
     }
 }

@@ -4,9 +4,9 @@
     <TargetFramework>net48</TargetFramework>
     <LangVersion>latest</LangVersion>
     <GameDir>$(MSBuildProjectDirectory)\..\..\..\..</GameDir>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Host/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="Host\**\*.cs" />
     <Reference Include="TerrainConstruction"><HintPath>..\..\bin\Release\TerrainConstruction.dll</HintPath></Reference>
     <Reference Include="netstandard"><HintPath>$(GameDir)\Silverpine_Data\Managed\netstandard.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Assembly-CSharp"><HintPath>$(GameDir)\Silverpine_Data\Managed\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>

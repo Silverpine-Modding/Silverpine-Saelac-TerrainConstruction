@@ -5,18 +5,20 @@ namespace SilverpineMods.TerrainConstruction;
 
 internal static class TerrainDisplayNames
 {
-    private const string SnowyPrefix = "terrainconstruction_snowy_";
-    private const string OverlayPrefix = "prefab_tile_terrainconstruction_overlay_";
+    private const string SnowyPrefix = TerrainSurface.Snowy;
+    private const string OverlayPrefix = TerrainSurface.Overlay;
     internal static string InteriorLabel(string baseLabel) => baseLabel + " (Interior / Roofed)";
 
-    internal static bool IsManagedTerrainName(string name) =>
-        name.StartsWith(TerrainInteriors.PrefabPrefix, StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith(SnowyPrefix, StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith(OverlayPrefix, StringComparison.OrdinalIgnoreCase);
+    internal static bool IsManagedTerrainName(string? name) =>
+        !string.IsNullOrEmpty(name) &&
+        (name.StartsWith(TerrainInteriors.PrefabPrefix, StringComparison.OrdinalIgnoreCase) ||
+         name.StartsWith(SnowyPrefix + "prefab_tile_", StringComparison.OrdinalIgnoreCase) ||
+         name.StartsWith(OverlayPrefix, StringComparison.OrdinalIgnoreCase));
 
-    internal static bool IsMenuProxyName(string name) =>
-        name.StartsWith("terrainconstruction_", StringComparison.OrdinalIgnoreCase) &&
-        !name.StartsWith(SnowyPrefix, StringComparison.OrdinalIgnoreCase);
+    internal static bool IsMenuProxyName(string? name) =>
+        !string.IsNullOrEmpty(name) &&
+        (name.StartsWith("terrainconstruction_prefab_tile_", StringComparison.OrdinalIgnoreCase) ||
+         name.StartsWith("terrainconstruction_" + SnowyPrefix + "prefab_tile_", StringComparison.OrdinalIgnoreCase));
 
     internal static bool TryGetName(string prefabName, out string label)
     {

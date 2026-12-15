@@ -74,4 +74,5 @@ Check(Rejects(() => TerrainInteriors.ConfigureTemplate(invalid, emptyMask)) && i
 native.enabled = false;
 Check(Rejects(() => TerrainInteriors.ConfigureTemplate(invalid, native)) && invalid.Components.Count == 0,
     "disabled native weather mask fails before changing the template");
-Console.WriteLine($"{passed} template checks passed. Unity rendering and save/load require in-game verification.");
+RuntimeChecks.Run(Check);
+Console.WriteLine($"{passed} component-host checks passed. Unity rendering and save/load require in-game verification.");

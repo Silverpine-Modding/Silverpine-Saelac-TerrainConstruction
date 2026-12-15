@@ -43,7 +43,17 @@ internal static class NamingChecks
         Call("StructureHandlerCompatibility", "Category", unchanged);
         check((int)unchanged[1] == 3, "unrelated Structure Handler categories remain unchanged");
 
-        Assembly structure = Assembly.LoadFrom(Path.Combine(game, "BepInEx/plugins/StructureHandler/StructureHandler.dll"));
+        check(!(bool)Call("TerrainDisplayNames", "IsMenuProxyName", new object[] { null! })! &&
+            !(bool)Call("TerrainDisplayNames", "IsManagedTerrainName", new object[] { null! })! &&
+            !(bool)Call("TerrainDisplayNames", "IsMenuProxyName", "terrainconstruction_unrelated")!,
+            "optional catalog hooks tolerate null inputs and ignore unrelated names");
+        string structurePath = Path.Combine(game, "BepInEx/plugins/StructureHandler/StructureHandler.dll");
+        if (!File.Exists(structurePath))
+        {
+            Console.WriteLine("SKIP installed Structure Handler checks: optional DLL not present.");
+            return;
+        }
+        Assembly structure = Assembly.LoadFrom(structurePath);
         Type editor = structure.GetType("StructureHandler.StructureEditorUI", true)!;
         check(new[] { ("CatalogDisplayName", typeof(string)), ("GetQuickPlaceCategory", typeof(int)),
             ("IsUnsafeQuickPlaceName", typeof(bool)), ("IsQuickPlaceSupportingTerrain", typeof(bool)) }.All(pair =>

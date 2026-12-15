@@ -10,7 +10,7 @@ namespace SilverpineMods.TerrainConstruction;
 internal static class TerrainInteriors
 {
     internal const string PrefabPrefix = "prefab_tile_terrainconstruction_interior_";
-    private const string SnowyPrefix = "terrainconstruction_snowy_";
+    private const string SnowyPrefix = TerrainSurface.Snowy;
 
     internal static string GetPrefabName(string sourceName) =>
         PrefabPrefix + (sourceName.StartsWith(SnowyPrefix, StringComparison.OrdinalIgnoreCase) ? "snowy_" : "") +
@@ -24,12 +24,15 @@ internal static class TerrainInteriors
         return "prefab_tile_" + suffix;
     }
 
-    internal static bool ShouldCreateVariant(string sourceName, bool alreadyRoofed) =>
-        !alreadyRoofed && !sourceName.StartsWith(PrefabPrefix, StringComparison.OrdinalIgnoreCase) &&
+    internal static bool ShouldCreateVariant(string sourceName, bool alreadyRoofed)
+    {
+        if (alreadyRoofed || sourceName.StartsWith(PrefabPrefix, StringComparison.OrdinalIgnoreCase)) return false;
         // Dry Dirt already has a native Roofed Dry Dirt entry. Do not add a
         // second version, or reintroduce floors supplied by base construction.
-        !string.Equals(TerrainLayers.GetNativeName(sourceName), "prefab_tile_dirt_dry", StringComparison.OrdinalIgnoreCase) &&
-        !TerrainLayers.IsNativeFloor(TerrainLayers.GetNativeName(sourceName));
+        string nativeName = TerrainLayers.GetNativeName(sourceName);
+        return !string.Equals(nativeName, "prefab_tile_dirt_dry", StringComparison.OrdinalIgnoreCase) &&
+            !TerrainLayers.IsNativeFloor(nativeName);
+    }
 
     internal static bool HasRoof(GameObject source) =>
         source.GetComponentsInChildren<TileTags>(true)

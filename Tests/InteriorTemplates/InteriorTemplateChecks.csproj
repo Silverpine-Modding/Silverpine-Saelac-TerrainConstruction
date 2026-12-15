@@ -7,5 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\TerrainInteriors.cs" Link="Production\TerrainInteriors.cs" />
+    <Compile Include="..\..\TerrainSurface.cs" Link="Production\TerrainSurface.cs" />
+    <Compile Include="..\..\TerrainReplacement.cs" Link="Production\TerrainReplacement.cs" />
+    <Compile Include="..\..\TerrainPenaltyPatch.cs" Link="Production\TerrainPenaltyPatch.cs" />
+    <Compile Include="..\..\TerrainAnimationSync.cs" Link="Production\TerrainAnimationSync.cs" />
   </ItemGroup>
 </Project>

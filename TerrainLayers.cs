@@ -12,20 +12,13 @@ namespace SilverpineMods.TerrainConstruction;
 
 internal static class TerrainLayers
 {
-    private const string OverlayPrefix = "prefab_tile_terrainconstruction_overlay_";
-    private const string SnowyPrefix = "terrainconstruction_snowy_";
+    private const string OverlayPrefix = TerrainSurface.Overlay;
+    private const string SnowyPrefix = TerrainSurface.Snowy;
 
     internal static string GetOverlayPrefabName(string nativeName) =>
         OverlayPrefix + nativeName.Substring("prefab_tile_".Length);
 
-    internal static bool IsOverlayName(string name)
-    {
-        name = GetNativeName(name);
-        return name.Equals("prefab_tile_water_bathhouse", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("prefab_tile_water_shallow", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("prefab_tile_water_shallow_swamp", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("prefab_tile_icy_slip", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsOverlayName(string name) => TerrainSurface.Classify(name) == TerrainKind.Overlay;
 
     internal static string GetNativeName(string name)
     {
@@ -40,11 +33,13 @@ internal static class TerrainLayers
         return name;
     }
 
-    internal static bool IsOverlay(GameObject item) =>
-        item != null && IsOverlayName(SerializationManager.GetPrefabName(item));
-
-    internal static List<GameObject> GetFloorReplacementCandidates(Vector2Int position) =>
-        Turfs.GetTurfGameObjects(position).Where(item => !IsOverlay(item)).ToList();
+    internal static List<GameObject> GetFloorReplacementCandidates(Vector2Int position)
+    {
+        // Never modify Turfs' live list. The native predicate accepts *any*
+        // object containing "tile", including map exits and decoration.
+        GameObject? ground = TerrainReplacement.FindFloorBase(position);
+        return ground == null ? new List<GameObject>() : new List<GameObject>(1) { ground };
+    }
 
     internal static bool IsNativeFloor(string prefabName) =>
         string.Equals(prefabName, "prefab_tile_wood", StringComparison.OrdinalIgnoreCase) ||
@@ -52,14 +47,15 @@ internal static class TerrainLayers
 
     internal static bool BlocksConstruction(Vector2Int position, TileTag tag, string prefabName)
     {
-        if (!TileTags.HasTileTag(position, tag)) return false;
-        if (tag != TileTag.Submerge || !IsNativeFloor(prefabName)) return true;
-        List<GameObject> objects = Turfs.GetTurfGameObjects(position);
-        // Only waive water's placement veto for floors over an actual base.
-        // Do not modify the water tags: swimming, soaking and NPC behavior stay native.
-        return !objects.Any(item => Plugin.IsReplaceableTerrain(item) && !IsOverlay(item)) ||
-            TileTags.multiDictionary.GetValues(position).Any(tags =>
-                tags.tags.Contains(tag) && !IsOverlay(tags.gameObject));
+        if (tag != TileTag.Submerge || !IsNativeFloor(prefabName))
+            return TileTags.HasTileTag(position, tag);
+        // GrassTileHandler.First requires real ground even if an orphaned
+        // overlay is frozen and therefore has no Submerge tag.
+        if (TerrainReplacement.FindFloorBase(position) == null) return true;
+        foreach (TileTags tags in TileTags.multiDictionary.GetValues(position))
+            if (tags != null && tags.tags != null && tags.tags.Contains(tag) && !IsOverlayName(tags.gameObject.name))
+                return true;
+        return false;
     }
 }
 
@@ -90,6 +86,11 @@ internal sealed class TerrainOverlay : MonoBehaviour, ISerializableMonoBehavior,
 [HarmonyPatch(typeof(GrassTileHandler), nameof(GrassTileHandler.OnConstructed))]
 internal static class FloorTerrainSelectionPatch
 {
+    // The native floor only refreshes cardinal grass; it can also replace
+    // water and abyss. Let the new floor finish starting before edge refresh.
+    private static void Postfix(GrassTileHandler __instance) =>
+        TerrainPlacement.RequestTileVisualRefresh(__instance.transform.GetVector2IntPosition());
+
     internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
         MethodInfo original = typeof(Turfs).GetMethod(nameof(Turfs.GetTurfGameObjects))!;

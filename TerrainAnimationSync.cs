@@ -73,38 +73,26 @@ internal sealed class TerrainAnimationTiming
 
 internal static class TerrainAnimationSync
 {
-    private sealed class Candidate { internal bool Eligible; }
+    private sealed class Candidate
+    {
+        internal (int Frames, float Delay, float Pause, float Step) Key;
+        internal TerrainAnimationTiming? Timing;
+    }
+
+    // All unrelated animators share an immutable negative result.
+    private static readonly Candidate Ignored = new();
     private static readonly ConditionalWeakTable<SpriteAnimator, Candidate> candidates = new();
     private static readonly Dictionary<(int Frames, float Delay, float Pause, float Step), TerrainAnimationTiming?> timings = new();
 
-    internal static bool IsAnimatedTerrainName(string name)
-    {
-        switch (TerrainLayers.GetNativeName(name).ToLowerInvariant())
-        {
-            case "prefab_tile_water":
-            case "prefab_tile_water_lake":
-            case "prefab_tile_water_swamp":
-            case "prefab_tile_water_bathhouse":
-            case "prefab_tile_water_shallow":
-            case "prefab_tile_water_shallow_swamp":
-            case "prefab_tile_icy_slip":
-                return true;
-            default:
-                return false;
-        }
-    }
+    internal static bool IsAnimatedTerrainName(string name) => TerrainSurface.IsAnimated(name);
 
     private static Candidate Classify(SpriteAnimator animator)
     {
         GameObject tile = animator.gameObject;
-        return new Candidate
-        {
-            // Exact known terrain roots only: never furniture, particles,
-            // children/shore effects, menu proxies, or character animations.
-            Eligible = IsAnimatedTerrainName(SerializationManager.GetPrefabName(tile)) &&
-                tile.GetComponent<TurfRegistrar>() != null &&
-                (tile.GetComponent<DeepTileAOHandler>() != null || tile.GetComponent<IceTile>() != null)
-        };
+        // Never animate shore effects, menu proxies or unrelated objects.
+        return IsAnimatedTerrainName(tile.name) && tile.TryGetComponent<TurfRegistrar>(out _) &&
+            (tile.TryGetComponent<DeepTileAOHandler>(out _) || tile.TryGetComponent<IceTile>(out _))
+            ? new Candidate() : Ignored;
     }
 
     internal static bool Apply(SpriteAnimator animator, Sprite[] sprites, SpriteRenderer renderer,
@@ -113,22 +101,33 @@ internal static class TerrainAnimationSync
     {
         // Do not re-enable seasonal ice or replace its winter sprite. Unsupported
         // animation settings fall through to the game's original implementation.
-        if (!loop || wind || animator == null || !animator.isActiveAndEnabled ||
-            renderer == null || sprites == null || sprites.Length < 2 ||
-            !candidates.GetValue(animator, Classify).Eligible) return false;
+        if (!loop || wind || sprites == null || sprites.Length < 2) return false;
+        // FixedUpdate only runs on enabled components. Reset may also be
+        // called on a disabled/frozen object, so check the latter explicitly.
+        if (forceSprite && (animator == null || !animator.isActiveAndEnabled)) return false;
+        Candidate candidate = candidates.GetValue(animator, Classify);
+        if (ReferenceEquals(candidate, Ignored)) return false;
 
+        // Most tiles use the same settings for their whole lifetime. Only
+        // consult the shared timing dictionary when one of those values changes.
         var key = (Frames: sprites.Length, Delay: delay, Pause: loopDelay, Step: Time.fixedDeltaTime);
-        if (!timings.TryGetValue(key, out TerrainAnimationTiming? timing))
+        if (candidate.Key != key)
         {
-            // Bound the cache if another mod repeatedly changes animation speed.
-            if (timings.Count >= 64) timings.Clear();
-            timing = TerrainAnimationTiming.Create(key.Frames, key.Delay, key.Pause, key.Step);
-            timings.Add(key, timing);
+            if (!timings.TryGetValue(key, out var value))
+            {
+                if (timings.Count >= 64) timings.Clear();
+                value = TerrainAnimationTiming.Create(key.Frames, key.Delay, key.Pause, key.Step);
+                timings.Add(key, value);
+            }
+            candidate.Key = key;
+            candidate.Timing = value;
         }
+        TerrainAnimationTiming? timing = candidate.Timing;
         if (timing == null) return false;
 
         TerrainAnimationPhase phase = timing.Sample(Time.fixedTimeAsDouble);
         bool changed = state != phase.Frame;
+        if ((changed || forceSprite) && renderer == null) return false;
         state = phase.Frame;
         elapsed = phase.Elapsed;
         pauseRemaining = phase.PauseRemaining;

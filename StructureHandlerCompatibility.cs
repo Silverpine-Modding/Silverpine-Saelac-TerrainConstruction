@@ -14,11 +14,12 @@ internal static class StructureHandlerCompatibility
 
     internal static void Initialize()
     {
-        Type? editor = AccessTools.TypeByName("StructureHandler.StructureEditorUI");
-        if (editor == null) return;
         var harmony = new Harmony(PatchId);
+        Type? editor;
         try
         {
+            editor = AccessTools.TypeByName("StructureHandler.StructureEditorUI");
+            if (editor == null) return;
             Patch("CatalogDisplayName", typeof(string), nameof(DisplayName));
             Patch("GetQuickPlaceCategory", typeof(int), nameof(Category));
             Patch("IsUnsafeQuickPlaceName", typeof(bool), nameof(HideProxy));

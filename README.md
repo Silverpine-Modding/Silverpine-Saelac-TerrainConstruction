@@ -43,10 +43,10 @@ including the seasonal name of the surface. Persisted prefab IDs are unchanged;
 raw IDs in structure files still contain `terrainconstruction_interior_`.
 Structure Handler is optional and no changes to its files are required.
 
-Version 1.1.8 also fixes 1.1.7's startup conflict with Structure Handler's floor
-restoration patch. Both mods now keep Structure Handler's persistence handling
-and activate the restored interior afterwards; registration is left to native
-Start if Structure Handler has not already done it.
+Normal floor deconstruction reactivates both interior **and outdoor** snowy or
+frozen bases. It preserves Structure Handler's persistence handling and leaves
+registration to native Start when Structure Handler hasn't already registered
+the restored tile. No saved prefab IDs changed in 1.1.9.
 
 Selecting a base terrain replaces the existing ground tile. This also permits
 repainting deep water, abyss, and other impassable terrain. The placement ghost is owned by Modding Tools and remains
@@ -58,6 +58,8 @@ shallow-water variants use that layer too. Placing an overlay preserves the real
 base object and replaces only another overlay; placing any base terrain changes
 the ground **under** the overlay. The native opacity, tint, sorting, animation,
 seasonal behavior, soaking, slipping, and bathhouse effects are retained.
+Where water and Dry Dirt share a cell, water's native pathfinding cost takes
+priority. Removing either layer preserves the other layer's cost.
 
 Matching native and mod-placed water animations share Unity's physics clock, so
 adjacent tiles no longer start their animated surface at different times. This
@@ -80,14 +82,18 @@ Furniture still follows its native water restrictions.
 After placement, Modding Tools immediately refreshes existing native grass
 blending and water/abyss edges on the changed tile and its eight neighbors,
 then queues a second pass after new tiles finish initializing. Overlay removal
-queues the same refresh after destruction. Dry Dirt keeps its native
+queues the same refresh after destruction. Normal floor construction and
+deconstruction also queue neighboring edge refreshes. Dry Dirt keeps its native
 AllowOvergrowth tag; this does not invent blends between arbitrary floor types.
 
 Every included base terrain can replace every other base terrain within placement
 range, including abyss with grass and deep water with dry ground. Target
-validation does not require passable ground or line of sight. The old base objects and their
-colliders are removed before the chosen prefab is instantiated; no construction
-site or construction/deconstruction callbacks are used during terrain placement.
+validation does not require passable ground or line of sight. Placement checks
+that the new tile registered at the selected cell before removing the previous
+layer, so a failed clone or registration won't erase the floor. Map markers,
+transition triggers, inactive objects and grass-edge decorations are not ground.
+No construction site or construction/deconstruction callbacks are used during
+terrain placement.
 The chosen prefab keeps its native components and behavior. Previously placed
 wood/rock floors retain their native deconstruction behavior.
 
@@ -129,7 +135,10 @@ deconstruction/serialization wiring, and plugin lifecycle.
 Animation checks also compare the shared clock against native fixed-update
 timing, test late joins, and validate the hooks against the installed assembly.
 Run `Tests/InteriorTemplates/InteriorTemplateChecks.csproj` as well to exercise
-the real interior template configurator against a minimal component test host.
+the production template, placement, animation and path-cost logic in a minimal
+component host. It injects clone/registration failures, tests both layer orders
+and measures managed allocations after warmup. The host does not measure
+Unity's native engine overhead or frame rate.
 Interior checks cover prefab-name round trips, overlay/animation classification,
 duplicate avoidance, native mask settings, unchanged water tags, serialization
 and floor-deconstruction restoration. The test host does not simulate Unity.
@@ -137,8 +146,9 @@ and floor-deconstruction restoration. The test host does not simulate Unity.
 With Structure Handler installed, build `Tests/RuntimeCompatibility/RuntimeCompatibility.csproj`
 and `Tests/RuntimeCompatibility/Host/Host.csproj` in Release, then run the host DLL
 with the game directory and the compatibility test EXE as arguments. This starts
-the game's Mono in a disposable process, applies both real restoration patches
-in both load orders, and checks the installed editor's patched labels/filters.
+the game's Mono in a disposable process, checks gameplay patch installation,
+applies both real restoration patches in both load orders, and checks the
+installed editor's patched labels/filters.
 No game or save is opened. Engine-internal-call warnings can appear in this
 standalone host; they do not substitute for in-game rendering/placement tests.
 
@@ -146,7 +156,10 @@ In game, confirm the Terrains menu excludes Rock Floor and Wood Floor while the
 normal construction entries remain available. Build a named Rock Floor normally,
 place Bathhouse Water over it, then use normal construction to change the floor to
 Wood Floor while retaining the water, save/reload, and deconstruct only the
-water. Also test Dry Dirt surrounded by grass: the grass fringe should update
+water. Place water over Dry Dirt and try the reverse order, remove either
+layer and check for pathfinding errors. Build and then deconstruct an ordinary
+floor over outdoor Snow or Frozen Water; the original surface should return.
+Also test Dry Dirt surrounded by grass: the grass fringe should update
 without reloading. Automated checks do not execute Unity rendering or saves.
 For animation, place Bathhouse Water beside existing water several seconds apart,
 pan away/back, and save/reload; the surface frames should remain aligned. Check

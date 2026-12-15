@@ -28,22 +28,26 @@ internal static class InteriorFloorRestorePatch
         if (matches.Count != 1)
             throw new InvalidOperationException("Could not locate the native floor's terrain restoration.");
         // Keep the original call (including Structure Handler's persistence
-        // bookkeeping), then activate only our returned interior instance.
+        // bookkeeping), then activate only our returned terrain instance.
         result.Insert(result.IndexOf(matches[0]) + 1, new CodeInstruction(OpCodes.Call,
             typeof(InteriorFloorRestorePatch).GetMethod(nameof(ActivateRestoredTerrain), BindingFlags.NonPublic | BindingFlags.Static)!));
         return result;
     }
 
-    private static GameObject ActivateRestoredTerrain(GameObject placed)
+    private static GameObject? ActivateRestoredTerrain(GameObject? placed)
     {
-        if (placed.GetComponent<InteriorTerrain>() != null)
+        // The outdoor Snow and frozen base templates are inactive too. An
+        // inactive clone never runs TurfRegistrar.Start and leaves a void.
+        if (placed == null) return placed;
+        if (placed.TryGetComponent<InteriorTerrain>(out _) || placed.TryGetComponent<ForcedWinterTerrain>(out _))
         {
             placed.hideFlags = HideFlags.None;
-            placed.SetActive(true);
+            if (!placed.activeSelf) placed.SetActive(true);
             // Start registers if needed. Structure Handler may have registered
             // it already, so do not call Register a second time here.
-            TerrainPlacement.RequestTileVisualRefresh(placed.transform.GetVector2IntPosition());
         }
+        // Native water/abyss can also return here; repair all eight edges.
+        TerrainPlacement.RequestTileVisualRefresh(placed.transform.GetVector2IntPosition());
         return placed;
     }
 }

@@ -18,12 +18,11 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "renegadex.silverpine.terrainconstruction";
     public const string PluginName = "Terrain Construction";
-    public const string PluginVersion = "1.1.8";
+    public const string PluginVersion = "1.1.9";
 
     private const string CategoryId = PluginGuid + ".category.terrains";
     private const string ProxyPrefix = "terrainconstruction_";
-    private const string SnowyPrefabPrefix = "terrainconstruction_snowy_";
-    private const string WorldTeleporterPrefab = "prefab_tile_teleporter_world";
+    private const string SnowyPrefabPrefix = TerrainSurface.Snowy;
     private const string WoodBridgePrefab = "prefab_tile_wood_bridge";
     private const string RiverWaterPrefab = "prefab_tile_water";
     private const string SwampGrassPrefab = "prefab_tile_grass_swamp";
@@ -75,9 +74,6 @@ public sealed class Plugin : BaseUnityPlugin
         "prefab_tile_water_swamp"
     };
 
-    private static readonly Dictionary<string, TerrainEntry> TerrainEntries =
-        new(StringComparer.OrdinalIgnoreCase);
-
     private readonly List<string> constructionIds = new();
     private readonly List<SerializablePrefabRegistration> prefabRegistrations = new();
     private ConstructionCategoryRegistration? categoryRegistration;
@@ -96,13 +92,15 @@ public sealed class Plugin : BaseUnityPlugin
             Harmony.CreateAndPatchAll(typeof(FloorTerrainSelectionPatch), PluginGuid + ".terrain-layers");
             Harmony.CreateAndPatchAll(typeof(FloorWaterValidationPatch), PluginGuid + ".terrain-layers");
             Harmony.CreateAndPatchAll(typeof(InteriorFloorRestorePatch), PluginGuid + ".terrain-layers");
+            Harmony.CreateAndPatchAll(typeof(TerrainPenaltyPatch), PluginGuid + ".terrain-layers");
             Harmony.CreateAndPatchAll(typeof(TerrainAnimationTickPatch), PluginGuid + ".terrain-animation");
             Harmony.CreateAndPatchAll(typeof(TerrainAnimationResetPatch), PluginGuid + ".terrain-animation");
             RegisterTerrainConstructions();
-            StructureHandlerCompatibility.Initialize();
+            if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(StructureHandlerCompatibility.PluginGuid))
+                StructureHandlerCompatibility.Initialize();
             Logger.LogInfo(
                 $"Registered the Terrains construction category with " +
-                $"{TerrainEntries.Count} placeable terrain variants.");
+                $"{constructionIds.Count} placeable terrain variants.");
         }
         catch (Exception exception)
         {
@@ -140,266 +138,150 @@ public sealed class Plugin : BaseUnityPlugin
             throw new InvalidOperationException(
                 "Silverpine's serialized prefab registry contains no terrain tiles.");
 
+        using var templates = new TerrainTemplates();
         foreach (string prefabName in prefabNames)
         {
-            RegisterTerrain(prefabName);
-            TryRegisterSnowyTerrain(prefabName);
+            GameObject source = SerializationManager.GetPrefabFromName(prefabName);
+            if (source == null || !source.TryGetComponent<TurfRegistrar>(out _) ||
+                (!TerrainLayers.IsOverlayName(prefabName) && source.GetComponent<ISerializableMonoBehavior>() == null))
+            {
+                Logger.LogWarning($"Skipping '{prefabName}': no serializable ground or turf registration.");
+                continue;
+            }
+            int order = GetOrder(prefabName);
+            RegisterTerrain(prefabName, source, order, templates);
+            TryRegisterSnowyTerrain(prefabName, source, order + 1000, templates);
         }
+        if (constructionIds.Count == 0)
+            throw new InvalidOperationException("No suitable terrain prefabs were found.");
+        prefabRegistrations.AddRange(templates.Commit());
     }
 
     internal static bool IsTerrainMenuPrefab(string name) =>
-        name.StartsWith("prefab_tile_", StringComparison.OrdinalIgnoreCase) &&
-        !string.Equals(name, WorldTeleporterPrefab, StringComparison.OrdinalIgnoreCase) &&
+        TerrainSurface.Classify(name) != TerrainKind.Other &&
+        !TerrainDisplayNames.IsManagedTerrainName(name) &&
         !string.Equals(name, WoodBridgePrefab, StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(name, RiverWaterPrefab, StringComparison.OrdinalIgnoreCase) &&
         // Keep the native floor prefabs and replacement/overlay handling intact;
         // only omit duplicate choices already offered by normal construction.
         !TerrainLayers.IsNativeFloor(name);
 
-    private void RegisterTerrain(string sourcePrefabName)
+    private void RegisterTerrain(string sourcePrefabName, GameObject source, int order, TerrainTemplates templates)
     {
-        GameObject source = SerializationManager.GetPrefabFromName(sourcePrefabName) ??
-            throw new InvalidOperationException(
-                $"Terrain prefab '{sourcePrefabName}' was listed but could not be loaded.");
         string label = GetLabel(sourcePrefabName);
         Sprite preview = PrefabPreviewGenerator.GeneratePreview(source);
         if (TerrainLayers.IsOverlayName(sourcePrefabName))
         {
             string overlayName = TerrainLayers.GetOverlayPrefabName(sourcePrefabName);
-            GameObject template = CloneInactiveTerrain(source, overlayName);
-            try
-            {
-                TerrainOverlay.ConfigureTemplate(template);
-                prefabRegistrations.Add(SerializablePrefabs.Register(PluginGuid, overlayName, template));
-                source = template;
-            }
-            catch
-            {
-                Destroy(template);
-                throw;
-            }
+            source = templates.CloneInactiveTerrain(source, overlayName);
+            TerrainOverlay.ConfigureTemplate(source);
         }
-        string proxyName = ProxyPrefix + sourcePrefabName;
-        string constructionId = PluginGuid + "." + sourcePrefabName;
-        GameObject proxy = CreateProxy(proxyName, label, preview);
-
-        SerializablePrefabRegistration proxyRegistration;
-        try
-        {
-            proxyRegistration = SerializablePrefabs.Register(
-                PluginGuid,
-                proxyName,
-                proxy,
-                new SerializablePrefabOptions
-                {
-                    RequireNpcVisibleObject = true
-                });
-        }
-        catch
-        {
-            Destroy(proxy);
-            throw;
-        }
-
-        try
-        {
-            var entry = new TerrainEntry(
-                sourcePrefabName,
-                source,
-                preview);
-            TerrainEntries.Add(proxyName, entry);
-            ConstructionMenu.Register(
-                PluginGuid,
-                new ConstructionDefinition
-                {
-                    Id = constructionId,
-                    PrefabName = proxyName,
-                    Label = label,
-                    Category = CategoryId,
-                    Order = GetOrder(sourcePrefabName),
-                    WorkMinutes = 0,
-                    Mode = ConstructionMode.Immediate,
-                    PlayerPropertyOnly = false,
-                    RequiresHammer = false,
-                    Preview = preview,
-                    StartPlacement = () => TerrainPlacement.Start(entry)
-                });
-            constructionIds.Add(constructionId);
-            prefabRegistrations.Add(proxyRegistration);
-        }
-        catch
-        {
-            TerrainEntries.Remove(proxyName);
-            proxyRegistration.Unregister(destroyTemplate: true);
-            throw;
-        }
-
-        TryRegisterInteriorTerrain(sourcePrefabName, source, label, preview, GetOrder(sourcePrefabName));
+        RegisterChoice(templates, PluginGuid + "." + sourcePrefabName, sourcePrefabName, source, label, preview, order);
+        TryRegisterInteriorTerrain(sourcePrefabName, source, label, preview, order, templates);
     }
 
-    private void TryRegisterSnowyTerrain(string sourcePrefabName)
+    private void TryRegisterSnowyTerrain(string sourcePrefabName, GameObject source, int order, TerrainTemplates templates)
     {
         if (sourcePrefabName.IndexOf("snow", StringComparison.OrdinalIgnoreCase) >= 0 ||
             sourcePrefabName.IndexOf("icy", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            string.Equals(
-                sourcePrefabName,
-                SwampGrassPrefab,
-                StringComparison.OrdinalIgnoreCase))
+            string.Equals(sourcePrefabName, SwampGrassPrefab, StringComparison.OrdinalIgnoreCase))
             return;
 
-        GameObject source = SerializationManager.GetPrefabFromName(sourcePrefabName)!;
         Sprite? winterPreview = TryGetWinterPreview(source);
-        if (winterPreview == null)
-            return;
+        if (winterPreview == null) return;
 
         string snowyPrefabName = SnowyPrefabPrefix + sourcePrefabName;
-        GameObject snowyTemplate = CreateSnowyTemplate(
-            source,
-            snowyPrefabName);
-        SerializablePrefabRegistration snowyRegistration;
-        try
-        {
-            if (TerrainLayers.IsOverlayName(sourcePrefabName))
-                TerrainOverlay.ConfigureTemplate(snowyTemplate);
-            snowyRegistration = SerializablePrefabs.Register(
-                PluginGuid,
-                snowyPrefabName,
-                snowyTemplate);
-            prefabRegistrations.Add(snowyRegistration);
-        }
-        catch
-        {
-            Destroy(snowyTemplate);
-            throw;
-        }
+        GameObject snowyTemplate = templates.CloneInactiveTerrain(source, snowyPrefabName);
+        snowyTemplate.AddComponent<ForcedWinterTerrain>();
+        if (TerrainLayers.IsOverlayName(sourcePrefabName))
+            TerrainOverlay.ConfigureTemplate(snowyTemplate);
 
         string label = GetSnowyLabel(sourcePrefabName);
-        string proxyName = ProxyPrefix + snowyPrefabName;
-        string constructionId = PluginGuid + ".snowy." + sourcePrefabName;
-        GameObject proxy = CreateProxy(proxyName, label, winterPreview);
-        SerializablePrefabRegistration proxyRegistration;
-        try
-        {
-            proxyRegistration = SerializablePrefabs.Register(
-                PluginGuid,
-                proxyName,
-                proxy,
-                new SerializablePrefabOptions
-                {
-                    RequireNpcVisibleObject = true
-                });
-            prefabRegistrations.Add(proxyRegistration);
-        }
-        catch
-        {
-            Destroy(proxy);
-            throw;
-        }
-
-        var entry = new TerrainEntry(
-            snowyPrefabName,
-            snowyTemplate,
-            winterPreview);
-        TerrainEntries.Add(proxyName, entry);
-        ConstructionMenu.Register(
-            PluginGuid,
-            new ConstructionDefinition
-            {
-                Id = constructionId,
-                PrefabName = proxyName,
-                Label = label,
-                Category = CategoryId,
-                Order = GetOrder(sourcePrefabName) + 1000,
-                WorkMinutes = 0,
-                Mode = ConstructionMode.Immediate,
-                PlayerPropertyOnly = false,
-                RequiresHammer = false,
-                Preview = winterPreview,
-                StartPlacement = () => TerrainPlacement.Start(entry)
-            });
-        constructionIds.Add(constructionId);
-
-        TryRegisterInteriorTerrain(snowyPrefabName, snowyTemplate, label, winterPreview, GetOrder(sourcePrefabName) + 1000);
+        RegisterChoice(templates, PluginGuid + ".snowy." + sourcePrefabName, snowyPrefabName, snowyTemplate, label, winterPreview, order);
+        TryRegisterInteriorTerrain(snowyPrefabName, snowyTemplate, label, winterPreview, order, templates);
     }
 
-    private void TryRegisterInteriorTerrain(string sourceName, GameObject source, string label, Sprite preview, int order)
+    private void TryRegisterInteriorTerrain(string sourceName, GameObject source, string label,
+        Sprite preview, int order, TerrainTemplates templates)
     {
-        if (!TerrainInteriors.ShouldCreateVariant(sourceName, TerrainInteriors.HasRoof(source)))
-            return;
-
+        if (!TerrainInteriors.ShouldCreateVariant(sourceName, TerrainInteriors.HasRoof(source))) return;
         string interiorName = TerrainInteriors.GetPrefabName(sourceName);
-        GameObject template = CloneInactiveTerrain(source, interiorName);
-        try
-        {
-            SpriteMask nativeMask = SerializationManager.GetPrefabFromName("prefab_tile_rock").GetComponent<SpriteMask>();
-            TerrainInteriors.ConfigureTemplate(template, nativeMask);
-            prefabRegistrations.Add(SerializablePrefabs.Register(PluginGuid, interiorName, template));
-        }
-        catch
-        {
-            Destroy(template);
-            throw;
-        }
+        GameObject template = templates.CloneInactiveTerrain(source, interiorName);
+        TerrainInteriors.ConfigureTemplate(template, templates.NativeMask);
+        RegisterChoice(templates, PluginGuid + ".interior." + sourceName, interiorName, template,
+            TerrainDisplayNames.InteriorLabel(label), preview, order + 2000);
+    }
 
-        string interiorLabel = TerrainDisplayNames.InteriorLabel(label);
-        string proxyName = ProxyPrefix + interiorName;
-        string constructionId = PluginGuid + ".interior." + sourceName;
-        GameObject proxy = CreateProxy(proxyName, interiorLabel, preview);
-        try
-        {
-            prefabRegistrations.Add(SerializablePrefabs.Register(PluginGuid, proxyName, proxy,
-                new SerializablePrefabOptions { RequireNpcVisibleObject = true }));
-        }
-        catch
-        {
-            Destroy(proxy);
-            throw;
-        }
+    private void RegisterChoice(TerrainTemplates templates, string constructionId, string sourceName, GameObject source,
+        string label, Sprite preview, int order)
+    {
+        string proxyName = ProxyPrefix + sourceName;
+        templates.AddProxy(proxyName, label, preview);
 
-        var entry = new TerrainEntry(interiorName, template, preview);
-        TerrainEntries.Add(proxyName, entry);
+        // Keep the existing menu/proxy IDs, even where the serialized overlay
+        // is a different prefab from the native source used for its preview.
+        var entry = new TerrainEntry(sourceName, source, preview);
         ConstructionMenu.Register(PluginGuid, new ConstructionDefinition
         {
-            Id = constructionId,
-            PrefabName = proxyName,
-            Label = interiorLabel,
-            Category = CategoryId,
-            Order = order + 2000,
-            WorkMinutes = 0,
-            Mode = ConstructionMode.Immediate,
-            PlayerPropertyOnly = false,
-            RequiresHammer = false,
-            Preview = preview,
+            Id = constructionId, PrefabName = proxyName, Label = label, Category = CategoryId,
+            Order = order, WorkMinutes = 0, Mode = ConstructionMode.Immediate,
+            PlayerPropertyOnly = false, RequiresHammer = false, Preview = preview,
             StartPlacement = () => TerrainPlacement.Start(entry)
         });
         constructionIds.Add(constructionId);
     }
 
-    private static GameObject CreateSnowyTemplate(
-        GameObject source,
-        string prefabName)
+    // Validate the full set in one Modding Tools batch instead of scanning
+    // Silverpine's entire prefab dictionary for each variant and menu proxy.
+    private sealed class TerrainTemplates : IDisposable
     {
-        GameObject template = CloneInactiveTerrain(source, prefabName);
-        template.AddComponent<ForcedWinterTerrain>();
-        return template;
-    }
+        internal readonly SpriteMask NativeMask = SerializationManager.GetPrefabFromName("prefab_tile_rock").GetComponent<SpriteMask>();
+        private readonly PrefabRegistrationBatch batch = SerializablePrefabs.BeginBatch(PluginGuid);
+        private readonly GameObject staging = new("Terrain Construction template staging");
+        private readonly List<GameObject> pending = new();
 
-    private static GameObject CloneInactiveTerrain(GameObject source, string prefabName)
-    {
-        // Instantiating at a remote coordinate prevents Awake-time tile
-        // registries from touching a real map cell. ITileRegistered components
-        // are explicitly removed from those registries before the template is
-        // retained by Modding Tools.
-        GameObject template = UnityEngine.Object.Instantiate(
-            source,
-            new Vector3(100000f, 100000f, source.transform.position.z),
-            source.transform.rotation);
-        template.name = prefabName;
-        foreach (ITileRegistered registered in
-                 template.GetComponentsInChildren<ITileRegistered>(true))
-            registered.Unregister();
-        template.SetActive(false);
-        return template;
+        internal TerrainTemplates() => staging.SetActive(false);
+
+        internal GameObject CloneInactiveTerrain(GameObject source, string prefabName)
+        {
+            // Never run Awake on templates: not all native registries support
+            // ITileRegistered.Unregister (lighting, targeting, sprite state).
+            GameObject template = Instantiate(source, staging.transform, false);
+            template.SetActive(false);
+            template.name = prefabName;
+            pending.Add(template);
+            batch.Add(prefabName, template);
+            return template;
+        }
+
+        internal void AddProxy(string name, string label, Sprite preview)
+        {
+            var proxy = new GameObject(name);
+            pending.Add(proxy);
+            proxy.SetActive(false);
+            proxy.AddComponent<TerrainProxyDescription>().Description = label;
+            proxy.AddComponent<SpriteRenderer>().sprite = preview;
+            batch.Add(name, proxy, new SerializablePrefabOptions { RequireNpcVisibleObject = true });
+        }
+
+        internal IReadOnlyList<SerializablePrefabRegistration> Commit()
+        {
+            // DontDestroyOnLoad requires roots. Detach only after each template
+            // is inactive, and keep ownership here until the full batch succeeds.
+            foreach (GameObject item in pending)
+                if (item.transform.parent != null) item.transform.SetParent(null, false);
+            var registrations = batch.Commit();
+            pending.Clear();
+            return registrations;
+        }
+
+        public void Dispose()
+        {
+            batch.Dispose();
+            foreach (GameObject item in pending)
+                if (item != null && item.transform.parent == null) Destroy(item);
+            Destroy(staging);
+        }
     }
 
     private static Sprite? TryGetWinterPreview(GameObject source)
@@ -441,44 +323,18 @@ public sealed class Plugin : BaseUnityPlugin
         return null;
     }
 
-    private static GameObject CreateProxy(
-        string proxyName,
-        string label,
-        Sprite preview)
-    {
-        var proxy = new GameObject(proxyName);
-        proxy.SetActive(false);
-        proxy.AddComponent<TerrainProxyDescription>().Description = label;
-        proxy.AddComponent<SpriteRenderer>().sprite = preview;
-        return proxy;
-    }
-
     private void RollBackRegistrationFailure()
     {
         for (int index = constructionIds.Count - 1; index >= 0; index--)
             ConstructionMenu.Unregister(PluginGuid, constructionIds[index]);
         constructionIds.Clear();
 
-        TerrainEntries.Clear();
         for (int index = prefabRegistrations.Count - 1; index >= 0; index--)
             prefabRegistrations[index].Unregister(destroyTemplate: true);
         prefabRegistrations.Clear();
 
         categoryRegistration?.Unregister();
         categoryRegistration = null;
-    }
-
-    internal static bool IsReplaceableTerrain(GameObject gameObject)
-    {
-        if (gameObject == null)
-            return false;
-        string name = SerializationManager.GetPrefabName(gameObject);
-        return (name.StartsWith("prefab_tile_", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(
-                    name,
-                    WorldTeleporterPrefab,
-                    StringComparison.OrdinalIgnoreCase)) ||
-            gameObject.GetComponent<ForcedWinterTerrain>() != null;
     }
 
     private static int GetOrder(string prefabName)
@@ -530,15 +386,14 @@ internal sealed class TerrainEntry
         GameObject source,
         Sprite preview)
     {
-        SourcePrefabName = sourcePrefabName;
+        IsOverlay = TerrainLayers.IsOverlayName(sourcePrefabName);
         Source = source;
         Preview = preview;
     }
 
-    internal string SourcePrefabName { get; }
     internal GameObject Source { get; }
     internal Sprite Preview { get; }
-    internal bool IsOverlay => TerrainLayers.IsOverlayName(SourcePrefabName);
+    internal bool IsOverlay { get; }
 }
 
 internal sealed class TerrainProxyDescription : MonoBehaviour, INPCVisibleObject
@@ -559,7 +414,7 @@ internal static class TerrainPlacement
             {
                 Preview = entry.Preview,
                 RequiresLineOfSight = false,
-                IsValidTarget = tile => IsValidTarget(entry, tile),
+                IsValidTarget = tile => TerrainReplacement.Collect(tile, entry.IsOverlay, null),
                 Place = tile => PlaceTerrain(entry, tile),
                 InvalidTargetMessage =
                     entry.IsOverlay ? "Place a ground tile beneath this overlay first." :
@@ -567,41 +422,25 @@ internal static class TerrainPlacement
             });
     }
 
-    private static bool IsValidTarget(TerrainEntry entry, Vector2Int tile) =>
-        Turfs.GetTurfGameObjects(tile).Any(item => Plugin.IsReplaceableTerrain(item) &&
-            (!entry.IsOverlay || !TerrainLayers.IsOverlay(item)));
-
-    private static void PlaceTerrain(
-        TerrainEntry entry,
-        Vector2Int tile)
+    private static void PlaceTerrain(TerrainEntry entry, Vector2Int tile)
     {
-        if (!IsValidTarget(entry, tile))
+        try
         {
-            UpperNotificationUI.Instance?.OneOff(
-                entry.IsOverlay ? "Place a ground tile beneath this overlay first." :
-                "Choose an existing terrain tile to replace.");
+            if (!TerrainReplacement.TryPlace(entry.Source, entry.IsOverlay, tile))
+            {
+                UpperNotificationUI.Instance?.OneOff(
+                    entry.IsOverlay ? "Place a ground tile beneath this overlay first." :
+                    "Choose an existing terrain tile to replace.");
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            Plugin.Log.LogError($"Terrain replacement failed at {tile}: {exception}");
+            UpperNotificationUI.Instance?.OneOff("Could not place terrain. Check the game log.");
+            RequestTileVisualRefresh(tile);
             return;
         }
-
-        // Replace only the chosen layer. The base is a real, independently
-        // saved terrain object, not a lossy prefab-name snapshot of the floor.
-        GameObject[] replaced = Turfs.GetTurfGameObjects(tile)
-            .Where(item => Plugin.IsReplaceableTerrain(item) &&
-                TerrainLayers.IsOverlay(item) == entry.IsOverlay)
-            .ToArray();
-
-        foreach (GameObject oldTerrain in replaced)
-            UnityEngine.Object.DestroyImmediate(oldTerrain);
-
-        GameObject placed = UnityEngine.Object.Instantiate(
-            entry.Source,
-            new Vector3(tile.x, tile.y, entry.Source.transform.position.z),
-            entry.Source.transform.rotation);
-        placed.hideFlags = HideFlags.None;
-        if (!placed.activeSelf)
-            placed.SetActive(true);
-        if (placed.TryGetComponent<TurfRegistrar>(out var registrar))
-            registrar.Register();
 
         PlayerAbility_Construct.DestroyPlantAtPosition(tile);
         RefreshPlacedTileVisuals(tile);
@@ -653,7 +492,7 @@ internal static class ForcedWinterSeasonPatch
 {
     private static void Postfix(GameObject g, ref Season __result)
     {
-        if (g != null &&
+        if (__result != Season.Winter && g != null &&
             g.GetComponentInParent<ForcedWinterTerrain>() != null)
             __result = Season.Winter;
     }
